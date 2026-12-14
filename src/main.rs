@@ -7,6 +7,7 @@
 //! 图片解码走 WIC，PDF 走运行时加载的 pdfium.dll。
 
 mod pdf;
+mod psd;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -40,7 +41,7 @@ use pdf::Pdf;
 
 const EXTS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "webp", "avif", "ico", "tif", "tiff", "jxl",
-    "pdf",
+    "pdf", "psd",
 ];
 
 const WM_APP_TIP: u32 = WM_APP + 1;
@@ -464,6 +465,10 @@ unsafe fn dpi(hwnd: HWND) -> f32 {
 // ---------------- 图片解码（WIC） ----------------
 
 unsafe fn decode(path: &Path) -> std::result::Result<Image, String> {
+    // PSD 走自写解析（WIC 不认 8BPS）
+    if is_psd(path) {
+        return psd::decode_file(path);
+    }
     let factory: IWICImagingFactory =
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| format!("COM 初始化失败：{e}"))?;
@@ -494,8 +499,57 @@ unsafe fn decode(path: &Path) -> std::result::Result<Image, String> {
     Ok(Image { w: w as i32, h: hgt as i32, px: buf })
 }
 
+/// 盒式平均缩小到 box 内（不放大），供 PSD 无内嵌缩略图时兜底
+fn scale_box(src: &Image, box_w: i32, box_h: i32) -> Image {
+    let (sw, sh) = (src.w as usize, src.h as usize);
+    if sw == 0 || sh == 0 {
+        return Image { w: 1, h: 1, px: vec![255; 4] };
+    }
+    let sc = (box_w as f32 / sw as f32).min(box_h as f32 / sh as f32).min(1.0);
+    let tw = ((sw as f32 * sc).round() as usize).max(1);
+    let th = ((sh as f32 * sc).round() as usize).max(1);
+    if tw == sw && th == sh {
+        return Image { w: src.w, h: src.h, px: src.px.clone() };
+    }
+    let mut out = vec![255u8; tw * th * 4];
+    for y in 0..th {
+        let y0 = y * sh / th;
+        let y1 = (((y + 1) * sh + th - 1) / th).clamp(y0 + 1, sh);
+        for x in 0..tw {
+            let x0 = x * sw / tw;
+            let x1 = (((x + 1) * sw + tw - 1) / tw).clamp(x0 + 1, sw);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = (yy * sw + xx) * 4;
+                    b += src.px[i] as u32;
+                    g += src.px[i + 1] as u32;
+                    r += src.px[i + 2] as u32;
+                    a += src.px[i + 3] as u32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let o = (y * tw + x) * 4;
+            out[o] = (b / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (r / n) as u8;
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    Image { w: tw as i32, h: th as i32, px: out }
+}
+
 /// 生成缩略图（WIC 缩放器在解码阶段就缩，比全解码快得多）
 unsafe fn make_thumb(path: &Path, box_w: i32, box_h: i32) -> Option<Image> {
+    // PSD 先取内嵌 JPEG 缩略图（大文件毫秒级），没有再全解码缩
+    if is_psd(path) {
+        if let Some(t) = psd::thumb(path, box_w, box_h) {
+            return Some(t);
+        }
+        let img = psd::decode_file(path).ok()?;
+        return Some(scale_box(&img, box_w, box_h));
+    }
     let factory: IWICImagingFactory =
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let h = HSTRING::from(path.as_os_str());
@@ -622,6 +676,10 @@ unsafe fn save_dark(dark: bool) {
 
 fn is_pdf(p: &Path) -> bool {
     p.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case("pdf")).unwrap_or(false)
+}
+
+fn is_psd(p: &Path) -> bool {
+    p.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case("psd")).unwrap_or(false)
 }
 
 fn scan(dir: &Path) -> Vec<PathBuf> {
@@ -2101,6 +2159,16 @@ unsafe fn ensure_assoc() {
         if RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), &mut hk).is_ok() {
             let n = wide(name);
             set_str(hk, PCWSTR(n.as_ptr()), &val);
+            let _ = RegCloseKey(hk);
+        }
+    }
+    // SupportedTypes：让「打开方式」列表里出现 PicView（每个扩展名单独登记）
+    for ext in EXTS {
+        let key = format!("Software\\Classes\\Applications\\PicView.exe\\SupportedTypes\\.{ext}");
+        let mut hk = HKEY::default();
+        let path = wide(&key);
+        if RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), &mut hk).is_ok() {
+            set_str(hk, w!(""), "");
             let _ = RegCloseKey(hk);
         }
     }
