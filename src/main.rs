@@ -158,7 +158,7 @@ unsafe fn lay(hwnd: HWND) -> Lay {
     let s = dpi(hwnd);
     let cw = rc.right.max(1);
     let ch = rc.bottom.max(1);
-    let film = if SHOW_FILM.load(Ordering::Relaxed) { (62.0 * s) as i32 } else { 0 };
+    let film = if SHOW_FILM.load(Ordering::Relaxed) { (FILM_H * s) as i32 } else { 0 };
     let film = if ch < (340.0 * s) as i32 { 0 } else { film };
     Lay { tb: (32.0 * s) as i32, sb: (22.0 * s) as i32, side: 0, film, cw, ch, s }
 }
@@ -288,6 +288,18 @@ unsafe fn circle_fill(hdc: HDC, cx: i32, cy: i32, r: i32, color: u32) {
 
 /// GDI 字体实际高度 = 传入 px × 该系数。text / text_w / est_w 必须同口径，否则测量永远偏窄
 const TEXT_K: f32 = 1.35;
+
+// ---- 胶片条度量（逻辑像素，乘 DPI 缩放）。绘制与 ensure_thumbs 必须同源，改一处即可 ----
+/// 胶片条总高
+const FILM_H: f32 = 52.0;
+/// 单格宽（含左右内边距）
+const CELL_W: f32 = 58.0;
+/// 格子左右内边距
+const PAD_X: f32 = 2.0;
+/// 格子上下内边距
+const PAD_Y: f32 = 3.0;
+/// 缩略图四周再留的空
+const THUMB_GAP: f32 = 0.0;
 
 /// 估算一行文字的像素宽（按字符类别，中文按全角算；GDI 量宽偶有偏差时兜底）
 fn est_w(s: &str, px: i32, bold: bool) -> i32 {
@@ -1253,12 +1265,12 @@ unsafe fn ensure_thumbs(hwnd: HWND, l: &Lay) {
         return;
     }
     let s = dpi(hwnd);
-    // 格子尺寸必须与绘制处一致（66 格宽，内边距 3/8）
-    let cellw = (66.0 * s) as i32;
-    let padx = (3.0 * s) as i32;
-    let pady = (8.0 * s) as i32;
-    let boxw = (cellw - padx * 2 - 6).max(8);
-    let boxh = (l.film - pady * 2 - 6).max(8);
+    // 格子尺寸必须与绘制处一致（见 FILM_H / CELL_W / PAD_X / PAD_Y 常量）
+    let cellw = (CELL_W * s) as i32;
+    let padx = (PAD_X * s) as i32;
+    let pady = (PAD_Y * s) as i32;
+    let boxw = (cellw - padx * 2 - (THUMB_GAP * s) as i32 * 2).max(8);
+    let boxh = (l.film - pady * 2 - (THUMB_GAP * s) as i32 * 2).max(8);
     let (film_off, len, moving) = APP.with(|a| {
         let app = a.borrow();
         (app.film_off, app.files.len(), app.slide)
@@ -1418,13 +1430,14 @@ unsafe fn paint(hwnd: HWND) {
         let fr = RECT { left: l.side, top: l.ch - l.sb - l.film, right: l.cw, bottom: l.ch - l.sb };
         fill(hdc, &fr, th.bar);
         line(hdc, l.side, fr.top, l.cw, th.line);
-        let cellw = (66.0 * s) as i32;
+        let cellw = (CELL_W * s) as i32;
         let (off, cur) = APP.with(|a| {
             let app = a.borrow();
             (app.film_off, app.idx)
         });
-        let padx = (3.0 * s) as i32;
-        let pady = (8.0 * s) as i32;
+        let padx = (PAD_X * s) as i32;
+        let pady = (PAD_Y * s) as i32;
+        let gap2 = (THUMB_GAP * s) as i32 * 2;
         let boxh = (l.film - pady * 2).max(8);
         let _ = IntersectClipRect(hdc, l.side, fr.top, l.cw, fr.bottom);
         let n = files_len as i32;
@@ -1464,8 +1477,9 @@ unsafe fn paint(hwnd: HWND) {
                 if let Some((tw, th2, ptr, len)) = thumb {
                     let inner_w = cell.right - cell.left;
                     let inner_h = cell.bottom - cell.top;
-                    let sc = ((inner_w - 6) as f32 / tw as f32).min((inner_h - 6) as f32 / th2 as f32);                    let dw = ((tw as f32 * sc) as i32).max(1);
+                    let sc = ((inner_w - gap2) as f32 / tw as f32).min((inner_h - gap2) as f32 / th2 as f32);
                     let dh = ((th2 as f32 * sc) as i32).max(1);
+                    let dw = ((tw as f32 * sc) as i32).max(1);
                     let dx = cell.left + (inner_w - dw) / 2;
                     let dy = cell.top + (inner_h - dh) / 2;
                     let mut bi = BITMAPINFO::default();
