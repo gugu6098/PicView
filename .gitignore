@@ -1,0 +1,25 @@
+# 编译产物
+/target
+/PicView.exe
+**/*.pdb
+**/*.exp
+**/*.lib
+
+# 调试用帧 / 临时截图
+/frame*.bmp
+/frame*.png
+*.log
+
+# 本地测试素材
+/test.jpg
+/bench/
+
+# 打包中间产物
+/payload.zip
+/dist/
+/build/
+__pycache__/
+*.pyc
+
+# 原始组件包（已解出 dll，无需入库）
+/vendor/pdfium.tgz
