@@ -8,6 +8,7 @@
 
 mod pdf;
 mod psd;
+mod webp;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -481,6 +482,10 @@ unsafe fn decode(path: &Path) -> std::result::Result<Image, String> {
     if is_psd(path) {
         return psd::decode_file(path);
     }
+    // WebP 走自带解码器（Win10 WIC 默认缺该组件）
+    if is_webp(path) {
+        return webp::decode_file(path);
+    }
     let factory: IWICImagingFactory =
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| format!("COM 初始化失败：{e}"))?;
@@ -560,6 +565,11 @@ unsafe fn make_thumb(path: &Path, box_w: i32, box_h: i32) -> Option<Image> {
             return Some(t);
         }
         let img = psd::decode_file(path).ok()?;
+        return Some(scale_box(&img, box_w, box_h));
+    }
+    // WebP：WIC 解不了，走自带解码再缩
+    if is_webp(path) {
+        let img = webp::decode_file(path).ok()?;
         return Some(scale_box(&img, box_w, box_h));
     }
     let factory: IWICImagingFactory =
@@ -692,6 +702,11 @@ fn is_pdf(p: &Path) -> bool {
 
 fn is_psd(p: &Path) -> bool {
     p.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case("psd")).unwrap_or(false)
+}
+
+/// WebP 走自带纯 Rust 解码器（Win10 的 WIC 默认缺 WebP 解码器）
+fn is_webp(p: &Path) -> bool {
+    webp::is_webp(p)
 }
 
 fn scan(dir: &Path) -> Vec<PathBuf> {

@@ -8,6 +8,7 @@ name = "PicView"
 path = "src/main.rs"
 
 [dependencies]
+image-webp = { version = "0.2", default-features = false }
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
